@@ -37,5 +37,5 @@ urlpatterns = [
     path('p2p/poll_status/', views.poll_match_status, name='poll_match_status'),
     path('p2p/signal/', views.exchange_signal, name='exchange_signal'),
     path('p2p/ai_feedback/', views.p2p_ai_feedback, name='p2p_ai_feedback'),
-
+    path('predict_eapcet/', views.predict_eapcet_college, name='predict_eapcet_college'),
 ]

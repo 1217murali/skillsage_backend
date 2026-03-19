@@ -1936,4 +1936,104 @@ def p2p_ai_feedback(request):
     except InterviewMatch.DoesNotExist:
         return Response({"error": "Match not found"}, status=404)
 
+import joblib
 
+@api_view(['GET', 'POST'])
+@permission_classes([AllowAny]) # or IsAuthenticated based on requirements, using AllowAny for easy testing initially.
+def predict_eapcet_college(request):
+    try:
+        model_dir = os.path.join(settings.BASE_DIR, 'core', 'ml_models')
+        metadata_path = os.path.join(model_dir, 'eapcet_metadata.pkl')
+        
+        metadata = {}
+        if os.path.exists(metadata_path):
+            metadata = joblib.load(metadata_path)
+            
+        if request.method == 'GET':
+            return Response({"metadata": metadata})
+
+        rank = request.data.get('rank')
+        category = request.data.get('category', '').upper()
+        branch = request.data.get('branch', '').upper()
+        gender = request.data.get('gender', 'M').upper()
+
+        if not rank:
+            return Response({"error": "Rank is required"}, status=400)
+            
+        rank = int(rank)
+        
+        # Load the models
+        model_dir = os.path.join(settings.BASE_DIR, 'core', 'ml_models')
+        model_path = os.path.join(model_dir, 'eapcet_cutoffs_model.pkl')
+        metadata_path = os.path.join(model_dir, 'eapcet_metadata.pkl')
+        
+        if not os.path.exists(model_path):
+            return Response({"error": "Model not trained yet."}, status=503)
+            
+        df_cutoffs = joblib.load(model_path)
+        
+        # Filter based on user profile
+        # Important: In AP EAPCET, female students can compete for general (M/Boys) seats too usually,
+        # but for simplicity/safety we will filter strictly or just show all if gender not specifically filtered by user.
+        # Let's filter by gender first.
+        filtered = df_cutoffs[df_cutoffs['gender'] == gender]
+        if filtered.empty:
+            filtered = df_cutoffs # fallback
+            
+        # Filter by category
+        if category:
+            cat_filtered = filtered[filtered['category'] == category]
+            if not cat_filtered.empty:
+                filtered = cat_filtered
+                
+        # Filter by branch if preferred
+        if branch:
+            b_filtered = filtered[filtered['branch_code'] == branch]
+            if not b_filtered.empty:
+                filtered = b_filtered
+                
+        # Filter by college if provided
+        college = request.data.get('college_name', '').strip().upper()
+        if college:
+            c_filtered = filtered[filtered['college_name'].str.upper().str.contains(college, na=False)]
+            if not c_filtered.empty:
+                filtered = c_filtered
+            elif filtered['college_code'].str.upper().str.contains(college, na=False).any():
+                c_filtered = filtered[filtered['college_code'].str.upper().str.contains(college, na=False)]
+                filtered = c_filtered
+                
+        # Now annotate whether each combination is eligible based on the rank
+        filtered = filtered.copy()
+        filtered['is_eligible'] = filtered['estimated_cutoff_2026'] >= rank
+        
+        if college:
+            # If user explicitly searched a college, show all results for it so they can see eligibility status
+            results_df = filtered.copy()
+        else:
+            # If generally browsing, only show strictly eligible ones
+            results_df = filtered[filtered['is_eligible']].copy()
+        
+        # Sort by cutoff so the best/toughest colleges are at the top
+        results_df = results_df.sort_values(by='estimated_cutoff_2026', ascending=True)
+        
+        # Take top 30 recommendations
+        top_recommendations = results_df.head(30).to_dict('records')
+        
+        # Also return metadata for frontend dropdowns if requested
+        metadata = {}
+        if os.path.exists(metadata_path):
+            metadata = joblib.load(metadata_path)
+            
+        return Response({
+            "status": "success",
+            "rank_provided": rank,
+            "category_provided": category,
+            "predictions": top_recommendations,
+            "metadata": metadata,
+            "message": f"Found {len(results_df)} possible matching college/branch combinations."
+        })
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return Response({"error": str(e)}, status=500)
